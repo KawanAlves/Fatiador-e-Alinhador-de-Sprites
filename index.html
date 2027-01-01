@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fatiador e Alinhador de Sprites</title>
+<meta name="claude:search" content="Fatiador de sprite sheet e alinhador de frames para celular. Detecta sprites, ajusta a posição de cada frame, reproduz a animação e exporta em tira PNG ou ZIP.">
+<style>
+:root{--bg:#e9ecf2;--p:#fff;--t:#172033;--a:#2156d9;--l:#c3cad8;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#141a28;--p:#1f283b;--t:#eef1f8;--a:#6d97ff;--l:#39455f;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#141a28;--p:#1f283b;--t:#eef1f8;--a:#6d97ff;--l:#39455f;color-scheme:dark}
+*{box-sizing:border-box;margin:0}
+:root{padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+html,body{height:100%}
+body{background:var(--bg);color:var(--t);font:14px system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+nav,.bar{display:flex;gap:6px;padding:6px;background:var(--p);overflow-x:auto;flex:none;align-items:center}
+button,label.b,select,input[type=number]{font:inherit;color:var(--t);background:var(--bg);border:1px solid var(--l);border-radius:8px;min-height:42px;padding:0 12px;white-space:nowrap;display:inline-flex;align-items:center;flex:none}
+button.on{background:var(--a);border-color:var(--a);color:#fff}
+input[type=number]{width:64px}
+#st{padding:4px 10px;flex:none;font-size:12px}
+#wrap{flex:1;min-height:0;position:relative}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+[hidden]{display:none!important}
+</style></head><body>
+<nav><button id="tF" class="on">Fatiar</button><button id="tA">Alinhar</button>
+<label class="b">Abrir imagem<input id="file" type="file" accept="image/*" hidden></label>
+<button id="fit">Ajustar tela</button></nav>
+<div id="st">Abra um sprite sheet para começar.</div>
+<div id="wrap"><canvas id="c"></canvas></div>
+
+<div id="F">
+<div class="bar"><button data-m="wand" class="on">Varinha</button><button data-m="rect">Caixa</button><button data-m="pan">Mover</button>
+<button id="cut" class="on">Fatiar e salvar</button><button id="all">Detectar tudo</button><select id="ord" aria-label="Ordem dos frames"><option value="">Ordem: automática</option><option value="y">Por linhas</option><option value="x">Por colunas</option></select><button id="undo">Desfazer último</button><button id="clear">Limpar</button></div>
+<div class="bar"><button id="bg">Remover fundo</button><button id="num" class="on">Números</button>
+Colunas <input id="cols" type="number" min="1" value="4" inputmode="numeric">
+Linhas <input id="rows" type="number" min="1" value="1" inputmode="numeric"><button id="grid">Cortar em grade</button></div>
+</div>
+
+<div id="A" hidden>
+<div class="bar"><button id="prev">◀ Frame</button><button id="next">Frame ▶</button><button id="play">Reproduzir</button>
+FPS <input id="fps" type="number" min="1" max="60" value="10"><button id="del">Remover frame</button></div>
+<div class="bar"><button data-n="-1,0">←</button><button data-n="1,0">→</button><button data-n="0,-1">↑</button><button data-n="0,1">↓</button>
+<select id="anc" aria-label="Alinhar todos"><option value="">Alinhar todos…</option><option value="bl">Base à esquerda</option><option value="bc">Base ao centro</option><option value="x">Centro horizontal</option><option value="y">Centro vertical</option></select>
+<button id="onion" class="on">Sombra do anterior</button><button id="lines">Guias: 2</button><button id="tone">Guia clara/escura</button></div>
+<div class="bar"><button id="strip">Salvar tira PNG</button><button id="zip">Salvar frames em ZIP</button></div>
+</div>
+
+<script>
+const $=i=>document.getElementById(i),cv=$('c'),x=cv.getContext('2d');
+let img,src,W,H,lab,comps=[],boxes=[],frames=[],cur=0,tab='F',mode='wand',noBg=false,dirty=false,nums=true,onion=true,div=2,light=false,timer=0,name='sprite';
+const views={F:{s:1,x:0,y:0},A:{s:1,x:0,y:0}};let drag=null;
+const say=t=>$('st').textContent=t;
+const mk=(w,h)=>Object.assign(document.createElement('canvas'),{width:w,height:h});
+
+function prepare(){
+  src=mk(W,H);const g=src.getContext('2d',{willReadFrequently:true});g.drawImage(img,0,0);
+  const id=g.getImageData(0,0,W,H),d=id.data,k=(H-1)*W*4,key=[d[k],d[k+1],d[k+2],d[k+3]];
+  let alpha=false;for(let i=3;i<d.length;i+=4)if(!d[i]){alpha=true;break}
+  const solid=new Uint8Array(W*H);
+  for(let i=0,p=0;p<W*H;p++,i+=4){
+    const bg=d[i]==key[0]&&d[i+1]==key[1]&&d[i+2]==key[2];
+    if(noBg&&bg)d[i+3]=0;
+    solid[p]=(alpha?d[i+3]>32:!bg&&d[i+3]>0)?1:0;
+  }
+  g.putImageData(id,0,0);
+  lab=new Int32Array(W*H);comps=[];const st=new Int32Array(W*H);
+  for(let p=0;p<W*H;p++){
+    if(!solid[p]||lab[p])continue;
+    const n=comps.length+1;let top=0,x0=W,y0=H,x1=0,y1=0,area=0;st[top++]=p;lab[p]=n;
+    while(top){
+      const q=st[--top],a=q%W,b=q/W|0;area++;
+      x0=Math.min(x0,a);x1=Math.max(x1,a);y0=Math.min(y0,b);y1=Math.max(y1,b);
+      for(let j=-1;j<2;j++)for(let i=-1;i<2;i++){
+        const c=a+i,e=b+j;if(c<0||e<0||c>=W||e>=H)continue;
+        const r=e*W+c;if(solid[r]&&!lab[r]){lab[r]=n;st[top++]=r}
+      }
+    }
+    comps.push({x:x0,y:y0,w:x1-x0+1,h:y1-y0+1,area});
+  }
+  prepare.solid=solid;
+}
+function add(b){if(!boxes.some(o=>o.x==b.x&&o.y==b.y&&o.w==b.w&&o.h==b.h)){boxes.push({x:b.x,y:b.y,w:b.w,h:b.h});dirty=true}}
+function trim(ax,ay,bx,by){
+  let x0=W,y0=H,x1=-1,y1=-1;
+  for(let j=Math.max(0,ay);j<Math.min(H,by);j++)for(let i=Math.max(0,ax);i<Math.min(W,bx);i++)
+    if(prepare.solid[j*W+i]){x0=Math.min(x0,i);x1=Math.max(x1,i);y0=Math.min(y0,j);y1=Math.max(y1,j)}
+  if(x1>=0)add({x:x0,y:y0,w:x1-x0+1,h:y1-y0+1});
+}
+function wand(px,py){
+  const R=Math.ceil(12/views.F.s);let best=0,bd=1e9;
+  for(let j=-R;j<=R;j++)for(let i=-R;i<=R;i++){
+    const a=px+i,b=py+j,dist=i*i+j*j;
+    if(a>=0&&b>=0&&a<W&&b<H&&dist<bd&&lab[b*W+a]){best=lab[b*W+a];bd=dist}
+  }
+  if(best)add(comps[best-1]);
+}
+function build(){
+  frames=boxes.map(b=>{const c=mk(b.w,b.h);c.getContext('2d').drawImage(src,b.x,b.y,b.w,b.h,0,0,b.w,b.h);return{c,x:0,y:0}});
+  cur=0;dirty=false;align('bl');
+}
+const cell=()=>({w:Math.max(1,...frames.map(f=>f.c.width)),h:Math.max(1,...frames.map(f=>f.c.height))});
+function align(m){
+  const C=cell();
+  for(const f of frames){
+    const cx=Math.round((C.w-f.c.width)/2),cy=Math.round((C.h-f.c.height)/2),base=C.h-f.c.height;
+    if(m=='bl'){f.x=0;f.y=base}if(m=='bc'){f.x=cx;f.y=base}if(m=='x')f.x=cx;if(m=='y')f.y=cy;
+  }
+}
+function bounds(){
+  const C=cell();let x0=0,y0=0,x1=C.w,y1=C.h;
+  for(const f of frames){x0=Math.min(x0,f.x);y0=Math.min(y0,f.y);x1=Math.max(x1,f.x+f.c.width);y1=Math.max(y1,f.y+f.c.height)}
+  return{x:x0,y:y0,w:x1-x0,h:y1-y0};
+}
+function fit(){
+  const b=tab=='F'?{x:0,y:0,w:W,h:H}:bounds();if(!b.w)return;
+  const v=views[tab],s=Math.min(cv.clientWidth/b.w,cv.clientHeight/b.h)*.9;
+  v.s=s;v.x=(cv.clientWidth-b.w*s)/2-b.x*s;v.y=(cv.clientHeight-b.h*s)/2-b.y*s;draw();
+}
+function draw(){
+  const r=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight,v=views[tab];
+  cv.width=w*r;cv.height=h*r;x.setTransform(r,0,0,r,0,0);x.imageSmoothingEnabled=false;
+  if(!img)return;x.translate(v.x,v.y);x.scale(v.s,v.s);const px=1/v.s;
+  if(tab=='F'){
+    x.drawImage(src,0,0);x.lineWidth=2*px;x.strokeStyle='#888';x.strokeRect(0,0,W,H);
+    boxes.forEach((b,i)=>{x.strokeStyle='#ff2d75';x.strokeRect(b.x,b.y,b.w,b.h);
+      if(nums){x.font=`bold ${13*px}px sans-serif`;x.fillStyle='#ff2d75';x.fillRect(b.x,b.y,(i+1+'').length*8*px+6*px,16*px);x.fillStyle='#fff';x.fillText(i+1,b.x+3*px,b.y+13*px)}});
+    if(drag){x.strokeStyle='#00b7ff';x.strokeRect(drag.a.x,drag.a.y,drag.b.x-drag.a.x,drag.b.y-drag.a.y)}
+  }else if(frames.length){
+    const C=cell(),f=frames[cur];
+    if(onion&&frames.length>1&&!timer){const p=frames[(cur+frames.length-1)%frames.length];x.globalAlpha=.3;x.drawImage(p.c,p.x,p.y);x.globalAlpha=1}
+    x.drawImage(f.c,f.x,f.y);
+    x.lineWidth=px;x.strokeStyle=light?'#fff':'#000';x.strokeRect(0,0,C.w,C.h);
+    x.beginPath();for(let i=1;i<div;i++){x.moveTo(C.w*i/div,0);x.lineTo(C.w*i/div,C.h);x.moveTo(0,C.h*i/div);x.lineTo(C.w,C.h*i/div)}x.stroke();
+    say(`Frame ${cur+1} de ${frames.length} · célula ${C.w}×${C.h} · posição ${f.x}, ${f.y}`);
+  }
+  if(tab=='F')say(`${W}×${H} px · ${boxes.length} frame(s) marcado(s)`);
+}
+
+const pts=new Map();let last=null,acc={x:0,y:0};
+const pos=e=>{const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}};
+const world=p=>{const v=views[tab];return{x:(p.x-v.x)/v.s,y:(p.y-v.y)/v.s}};
+function zoom(p,k){const v=views[tab],n=Math.min(64,Math.max(.05,v.s*k));k=n/v.s;v.x=p.x-(p.x-v.x)*k;v.y=p.y-(p.y-v.y)*k;v.s=n}
+let multi=false,start;
+cv.onpointerdown=e=>{
+  if(!img)return;cv.setPointerCapture(e.pointerId);const p=pos(e);pts.set(e.pointerId,p);
+  if(pts.size>1){multi=true;drag=null;return}
+  multi=false;start=last=p;acc={x:0,y:0};
+  if(tab=='F'&&mode=='rect')drag={a:world(p),b:world(p)};
+};
+cv.onpointermove=e=>{
+  if(!pts.has(e.pointerId))return;const old=[...pts.values()],p=pos(e);pts.set(e.pointerId,p);
+  const v=views[tab];
+  if(pts.size>1){
+    const now=[...pts.values()],m=a=>({x:(a[0].x+a[1].x)/2,y:(a[0].y+a[1].y)/2}),d=a=>Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y)||1;
+    const a=m(old),b=m(now);zoom(a,d(now)/d(old));v.x+=b.x-a.x;v.y+=b.y-a.y;
+  }else if(!multi){
+    const dx=p.x-last.x,dy=p.y-last.y;last=p;
+    if(drag)drag.b=world(p);
+    else if(tab=='F'&&mode=='pan'){v.x+=dx;v.y+=dy}
+    else if(tab=='A'&&frames.length&&!timer){
+      acc.x+=dx/v.s;acc.y+=dy/v.s;const i=Math.trunc(acc.x),j=Math.trunc(acc.y);
+      frames[cur].x+=i;frames[cur].y+=j;acc.x-=i;acc.y-=j;
+    }
+  }
+  draw();
+};
+cv.onpointerup=cv.onpointercancel=e=>{
+  if(!pts.delete(e.pointerId)||pts.size)return;
+  if(!multi&&e.type=='pointerup'&&tab=='F'){
+    const p=pos(e);
+    if(drag){const {a,b}=drag;trim(Math.floor(Math.min(a.x,b.x)),Math.floor(Math.min(a.y,b.y)),Math.ceil(Math.max(a.x,b.x)),Math.ceil(Math.max(a.y,b.y)))}
+    else if(mode=='wand'&&Math.hypot(p.x-start.x,p.y-start.y)<10){const q=world(p);wand(Math.floor(q.x),Math.floor(q.y))}
+  }
+  drag=null;draw();
+};
+cv.onwheel=e=>{e.preventDefault();zoom(pos(e),e.deltaY<0?1.15:.87);draw()};
+
+function stop(){clearInterval(timer);timer=0;$('play').textContent='Reproduzir';$('play').classList.remove('on')}
+function show(t){
+  stop();if(t=='A'&&!boxes.length&&!frames.length){say('Marque ao menos um frame antes de alinhar.');return}
+  const fresh=t=='A'&&dirty;if(fresh)build();tab=t;
+  for(const k of'FA'){$(k).hidden=k!=t;$('t'+k).classList.toggle('on',k==t)}
+  requestAnimationFrame(()=>fresh||views[t].s==1?fit():draw());
+}
+$('tF').onclick=()=>show('F');$('tA').onclick=()=>show('A');$('fit').onclick=()=>img&&fit();
+$('file').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;const i=new Image(),u=URL.createObjectURL(f);
+  i.onload=()=>{URL.revokeObjectURL(u);if(i.width*i.height>16e6){say('Imagem grande demais (máximo de 16 megapixels).');return}
+    img=i;W=i.width;H=i.height;name=f.name.replace(/\.\w+$/,'');boxes=[];frames=[];dirty=false;views.A.s=1;prepare();show('F');requestAnimationFrame(fit)};
+  i.onerror=()=>say('Não consegui abrir essa imagem. Tente um PNG.');i.src=u;e.target.value='';
+};
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{mode=b.dataset.m;document.querySelectorAll('[data-m]').forEach(o=>o.classList.toggle('on',o==b))});
+$('all').onclick=()=>{if(!img)return;
+  const l=comps.filter(c=>c.area>3).map(c=>({...c}));
+  if(!l.length)return say('Nenhum sprite encontrado.');
+  if(l.length>500)return say('Mais de 500 partes encontradas. Ative "Remover fundo" ou use a grade.');
+  const mw=Math.max(...l.map(c=>c.w)),mh=Math.max(...l.map(c=>c.h));
+  const same=l.every(c=>mw-c.w<=3&&mh-c.h<=3);
+  if(same){
+    for(const[k,s,m,lim]of[['x','w',mw,W],['y','h',mh,H]]){
+      let base=-9;
+      for(const c of[...l].sort((a,b)=>a[k]-b[k])){if(c[k]-base>3)base=c[k];c[k]=Math.min(base,lim-m);c[s]=m}
+    }
+  }
+  const group=(k,s)=>{const g=[];for(const c of[...l].sort((a,b)=>a[k]-b[k])){const r=g.find(r=>c[k]<r.end);if(r){r.a.push(c);r.end=Math.max(r.end,c[k]+c[s])}else g.push({end:c[k]+c[s],a:[c]})}return g};
+  const rows=group('y','h'),cols=group('x','w');
+  const by=$('ord').value||(same&&rows.length>2*cols.length?'x':'y');
+  boxes=[];
+  (by=='x'?cols:rows).forEach(g=>g.a.sort((a,b)=>by=='x'?a.y-b.y:a.x-b.x).forEach(add));
+  draw()};
+$('ord').onchange=()=>boxes.length&&$('all').onclick();
+$('grid').onclick=()=>{if(!img)return;const c=+$('cols').value|0,r=+$('rows').value|0;if(c<1||r<1||c>W||r>H||c*r>500)return say('Use colunas e linhas válidas (até 500 células).');
+  boxes=[];for(let j=0;j<r;j++)for(let i=0;i<c;i++){const a=Math.round(i*W/c),b=Math.round(j*H/r);add({x:a,y:b,w:Math.round((i+1)*W/c)-a,h:Math.round((j+1)*H/r)-b})}draw()};
+$('undo').onclick=()=>{boxes.pop();dirty=true;if(!boxes.length)frames=[];draw()};
+$('clear').onclick=()=>{boxes=[];frames=[];dirty=false;draw()};
+$('bg').onclick=e=>{noBg=!noBg;e.target.classList.toggle('on',noBg);if(img){prepare();dirty=boxes.length>0;draw()}};
+$('num').onclick=e=>{nums=e.target.classList.toggle('on');draw()};
+const step=d=>{if(frames.length){cur=(cur+d+frames.length)%frames.length;draw()}};
+$('prev').onclick=()=>{stop();step(-1)};$('next').onclick=()=>{stop();step(1)};
+$('play').onclick=e=>{if(timer){stop();draw();return}e.target.textContent='Parar';e.target.classList.add('on');timer=setInterval(()=>step(1),1000/Math.min(60,Math.max(1,+$('fps').value||10)))};
+$('del').onclick=()=>{stop();frames.splice(cur,1);boxes.splice(cur,1);cur=Math.max(0,Math.min(cur,frames.length-1));frames.length?draw():show('F')};
+document.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>{const f=frames[cur];if(!f)return;const[i,j]=b.dataset.n.split(',');f.x+=+i;f.y+=+j;draw()});
+$('anc').onchange=e=>{align(e.target.value);e.target.value='';draw()};
+$('onion').onclick=e=>{onion=e.target.classList.toggle('on');draw()};
+$('lines').onclick=e=>{div={0:2,2:4,4:8,8:0}[div];e.target.textContent='Guias: '+(div||'não');draw()};
+$('tone').onclick=()=>{light=!light;draw()};
+
+let dl=null;window.claude?.use?.('downloads').then(d=>dl=d);
+async function save(filename,data){
+  try{
+    if(dl)await dl.save({filename,data});
+    else{const a=document.createElement('a');a.href=URL.createObjectURL(data);a.download=filename;a.click()}
+  }catch(e){say('O arquivo não foi salvo.')}
+}
+const png=c=>new Promise(r=>c.toBlob(r,'image/png'));
+function render(list){const b=bounds(),c=mk(b.w*list.length,b.h),g=c.getContext('2d');list.forEach((f,i)=>g.drawImage(f.c,i*b.w+f.x-b.x,f.y-b.y));return c}
+$('strip').onclick=async()=>{if(!frames.length)return;const b=await png(render(frames));b?save(`${name}_strip${frames.length}.png`,b):say('Tira grande demais. Salve em ZIP.')};
+function crc(d){let c=~0;for(const v of d){c^=v;for(let k=0;k<8;k++)c=c>>>1^(0xEDB88320&-(c&1))}return~c>>>0}
+$('zip').onclick=()=>frames.length&&saveZip(frames.map(f=>render([f])),name+'_frames.zip');
+$('cut').onclick=()=>{
+  if(!boxes.length)return say('Marque os sprites antes de fatiar.');
+  saveZip(boxes.map(b=>{const c=mk(b.w,b.h);c.getContext('2d').drawImage(src,b.x,b.y,b.w,b.h,0,0,b.w,b.h);return c}),name+'_sprites.zip');
+};
+async function saveZip(list,file){
+  const parts=[],dir=[];let off=0;
+  const rec=a=>new Uint8Array(a.flatMap(([v,n])=>Array.from({length:n},(_,i)=>v>>>8*i&255)));
+  for(let i=0;i<list.length;i++){
+    const d=new Uint8Array(await(await png(list[i])).arrayBuffer()),n=new TextEncoder().encode(`frame_${String(i+1).padStart(3,'0')}.png`);
+    const com=[[20,2],[0,2],[0,2],[0,2],[33,2],[crc(d),4],[d.length,4],[d.length,4],[n.length,2],[0,2]];
+    parts.push(rec([[0x04034b50,4],...com]),n,d);
+    dir.push(rec([[0x02014b50,4],[20,2],...com,[0,2],[0,2],[0,2],[0,4],[off,4]]),n);
+    off+=30+n.length+d.length;
+  }
+  const size=dir.reduce((s,a)=>s+a.length,0),k=list.length;
+  save(file,new Blob([...parts,...dir,rec([[0x06054b50,4],[0,4],[k,2],[k,2],[size,4],[off,4],[0,2]])],{type:'application/zip'}));
+};
+new ResizeObserver(()=>draw()).observe($('wrap'));
+</script></body></html>
